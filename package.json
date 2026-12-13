@@ -1,6 +1,6 @@
 {
   "name": "dsh-live-run",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "实时运行面板：任务运行时在一个 tab 里同时看到当前文件、文件写入过程、命令输出全过程",
   "main": "lib/index.js",

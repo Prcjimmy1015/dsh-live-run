@@ -40,6 +40,17 @@
 - **拒绝折叠**（改为原样复制并提示）：here-string / heredoc、注释、跨行字符串——这三类拼起来要么报错，要么**静默改语义**（跨行字符串会把 `; ` 塞进字符串内容里）
 - PowerShell 规则用本机真实解析器验证过：`node tools/feasibility-one-line.mjs` 产出候选，再用 `[System.Management.Automation.Language.Parser]::ParseInput` 判分（12 个样本：9 个可安全一行化且解析 0 错误，3 类拒绝）。bash 分支同一套形状，但只做了保守实现，未做同类实测。
 
+## 终端会话（可选，需 dsh-experimental-terminal-bundle）
+
+装了官方终端 bundle 之后，面板底部会多出「终端会话」一节：
+
+- 列出本会话的所有 PTY 会话：标题、`running` / `exited`、由 agent 还是你控制
+- 点「打开」直接跳到官方终端标签（实时屏幕、可交互）
+
+命令区同时认出终端工具：`terminal_send` 的输入显示成命令，`terminal_read` 返回的屏幕文本作为输出，和 `pwsh` / `bash` 的 job 并列出现在同一处。没装这个 bundle 时，这一节**完全不出现**，其余功能不变。
+
+**为什么不在本面板里直接渲染终端屏幕**：attach 一个终端会取得 window hold（阻止它被空闲回收），而屏幕帧是 xterm 的 ANSI 序列化字符串，只有真正的终端模拟器能忠实渲染。所以实时像素留在官方终端，本面板只做索引与跳转。
+
 ## 能力边界（如实说明）
 
 - **前台命令**同样会出现在面板里：`dsh-tool-pwsh` 每次调用（含前台）都会先在 jobs 注册表登记，再等待结果，所以面板能看到它**边跑边输出的过程**——对话里的工具卡片要等跑完才有结果，这里不用。

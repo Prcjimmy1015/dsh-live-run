@@ -32,6 +32,8 @@ function createRuntime() {
   const slotsByComponent = new Map()
   const DEFAULT_KEY = '\u0000unkeyed'
   let active = []
+  /** Effect cleanups from every settled paint, run by unmount(). */
+  const mounted = []
   let cursor = 0
   const effects = []
 
@@ -112,11 +114,19 @@ function createRuntime() {
     paint(component, props) {
       return runWith(component, undefined, () => flatten(component(props)))
     },
-    /** Run the effects queued by the last paints; returns a dispose fn. */
+    /** Run the effects queued by the last paints; keep their cleanups for unmount(). */
     flush() {
       const pending = effects.splice(0)
       const cleanups = pending.map((effect) => effect()).filter((d) => typeof d === 'function')
+      for (const dispose of cleanups) mounted.push(dispose)
       return () => { for (const dispose of cleanups) dispose() }
+    },
+    /** Unmount the current tree: run every effect cleanup, as React would. */
+    unmount() {
+      const running = mounted.splice(0)
+      for (const dispose of running) dispose()
+      this.resetInstances()
+      return running.length
     },
     /** Drop every hook slot: the next paint is a fresh mount (module state stays). */
     resetInstances() {
@@ -165,7 +175,8 @@ function makeCtx(options) {
     get: (name) => {
       if (name === 'uiSession') return opt.uiSession
       if (name === 'jobs') return opt.jobs
-      return undefined
+      // Everything else comes straight from ctxOptions (webTerminals, sidebarRight, ...)
+      return opt[name]
     },
     logger: { warn: () => {}, error: () => {}, log: () => {} },
     effect: (fn) => { const dispose = fn(); return typeof dispose === 'function' ? dispose : () => {} },
@@ -811,6 +822,110 @@ check('turning the memory switch off forgets and stops recording', () => {
   expandAgain.props.onClick()
   tab.flush()
   if (internals2.expansionOf('session-x', 'job:j-a') !== false) throw new Error('switch off still records')
+})
+
+// ───────────── 5f. terminal bundle integration (tools + roster) ─────────────
+console.log('\n[5f] dsh-experimental-terminal-bundle integration')
+
+/** A tool-result node for one call. */
+function terminalNode(callId, name, args, text, isError) {
+  return {
+    kind: 'tool-result',
+    callId: callId,
+    time: 1000 + Number(String(callId).replace(/\D/g, '') || 0),
+    callTime: 1000,
+    call: { name: name, argsRaw: JSON.stringify(args) },
+    content: [{ type: 'text', text: text }],
+    isError: isError === true,
+    subCalls: [],
+  }
+}
+
+check('terminal_send / terminal_read land in the command series', () => {
+  const { extractShell } = live.plugin.__internals
+  const nodes = [
+    terminalNode('c1', 'terminal_send', { sessionId: 'pty-1', data: 'npm run build' }, 'sent'),
+    terminalNode('c2', 'terminal_read', { sessionId: 'pty-1' }, 'PS E:\\work> npm run build\nbuilt in 2s'),
+    terminalNode('c3', 'terminal_open', { type: 'shell', name: 'demo' }, 'pty-1'),
+  ]
+  const calls = extractShell(nodes, [])
+  if (calls.length !== 3) throw new Error('extracted ' + calls.length + ' of 3')
+  const send = calls.find((call) => call.name === 'terminal_send')
+  const read = calls.find((call) => call.name === 'terminal_read')
+  const open = calls.find((call) => call.name === 'terminal_open')
+  if (send.scope !== 'terminal' || read.scope !== 'terminal') throw new Error('not tagged as terminal')
+  if (send.command !== 'npm run build') throw new Error('send command = ' + JSON.stringify(send.command))
+  if (send.terminalId !== 'pty-1') throw new Error('terminalId = ' + send.terminalId)
+  if (!/built in 2s/.test(read.output)) throw new Error('read output missing')
+  if (open.command !== 'terminal_open demo') throw new Error('open label = ' + open.command)
+})
+
+check('the roster renders and its 打开 button reaches the terminal tab', () => {
+  const opened = []
+  const roster = [
+    { id: 'pty-1', title: 'demo', state: 'running', control: 'agent', origin: 'agent', cols: 80, rows: 24 },
+    { id: 'pty-2', title: '手工 shell', state: 'exited', control: 'user', origin: 'user' },
+  ]
+  let disposed = 0
+  const webTerminals = {
+    watch: (sessionId, listener) => {
+      listener(roster)
+      return () => { disposed += 1 }
+    },
+  }
+  const sidebarRight = { openTabIn: (sessionId, kind, payload) => { opened.push({ sessionId, kind, payload }) } }
+  const tab = remountTab(memoryTab, {
+    sessionId: 'session-x',
+    ctxOptions: {
+      uiSession: makeBinding('session-x', makeConversation([], [])),
+      jobs: twoJobs,
+      webTerminals: webTerminals,
+      sidebarRight: sidebarRight,
+    },
+  })
+  const text = tab.settle()
+  if (!text.includes('终端会话')) throw new Error('section missing')
+  if (!text.includes('demo') || !text.includes('手工 shell')) throw new Error('rows missing')
+  if (!text.includes('agent 控制')) throw new Error('control badge missing')
+  if (!text.includes('exited')) throw new Error('state badge missing')
+  const open = findButton(tab.runtime, tab.descriptor.component(tab.props), '打开')
+  if (open === undefined) throw new Error('打开 button missing')
+  open.props.onClick()
+  if (opened.length !== 1) throw new Error('openTabIn calls = ' + opened.length)
+  const call = opened[0]
+  if (call.kind !== 'terminal') throw new Error('tab kind = ' + call.kind)
+  if (call.sessionId !== 'session-x') throw new Error('session = ' + call.sessionId)
+  if (call.payload.params.terminalId !== 'pty-1') throw new Error('terminalId = ' + JSON.stringify(call.payload))
+  // The roster subscription must be released with the tab.
+  const released = tab.runtime.unmount()
+  if (released < 1) throw new Error('no effect cleanup ran')
+  if (disposed !== 1) throw new Error('watch not disposed (' + disposed + ')')
+})
+
+check('without the service the panel stays exactly as before', () => {
+  const tab = remountTab(memoryTab, {
+    sessionId: 'session-x',
+    ctxOptions: { uiSession: makeBinding('session-x', makeConversation([], [])), jobs: twoJobs },
+  })
+  const text = tab.settle()
+  if (text.includes('终端会话')) throw new Error('section rendered without the service')
+  if (!text.includes('命令输出')) throw new Error('the rest of the panel broke')
+})
+
+check('normalizeTerminals drops unusable entries and defaults the title', () => {
+  const { normalizeTerminals } = memoryTab.plugin.__internals
+  const out = normalizeTerminals([
+    null,
+    { id: 'a' },
+    { title: 'no id' },
+    { id: 'b', title: '  ', state: 'running', cols: 80 },
+  ])
+  if (out.length !== 2) throw new Error('kept ' + out.length + ' entries')
+  const a = out.find((row) => row.id === 'a')
+  if (a.title !== 'a') throw new Error('title default = ' + a.title)
+  const b = out.find((row) => row.id === 'b')
+  if (b.title !== 'b') throw new Error('blank title not defaulted: ' + JSON.stringify(b.title))
+  if (normalizeTerminals(undefined).length !== 0) throw new Error('undefined must be empty')
 })
 
 // ───────────────────── 6. reload path ─────────────────────
