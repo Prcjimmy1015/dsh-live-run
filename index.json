@@ -51,12 +51,12 @@
       },
       "versions": [
         {
-          "version": "0.1.0",
-          "publishTimestamp": 1794906041,
+          "version": "0.1.1",
+          "publishTimestamp": 1797154596,
           "source": {
             "type": "git",
             "url": "https://github.com/Prcjimmy1015/dsh-live-run",
-            "commit": "0863db64a26ee81e7e69abb2171fe9931188c089"
+            "commit": "8556fd5215b2ab7412a3c135007016c3094d4bd3"
           },
           "engines": {
             "dsh": ">=0.1.7"
